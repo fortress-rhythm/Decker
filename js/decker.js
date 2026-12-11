@@ -16,6 +16,9 @@ new_deck=_=>{
 	if(w>=8&&h>=8&&(w!=DEFAULT_SIZE.x||h!=DEFAULT_SIZE.y))iwrite(d,lms('size'),lmpair(rect(w,h)))
 	return d
 }
+// knockout: white pixels drawn fully transparent, for hosts that float Decker over other apps (see Decker Float).
+let knockout=0
+set_knockout=x=>{knockout=x?1:0;const b=document.body.style;b.background=knockout?'transparent':'';document.documentElement.style.background=knockout?'transparent':''}
 let tracing=0, trace_img=null, trace_box=null, trace_grab=null, trace_adjust=0, toolbars_possible=0
 let tr={x:0,y:0,s:1} // tracing image placement: offset and scale in deck pixels
 trace_el=_=>{
@@ -3980,15 +3983,17 @@ sync=_=>{
 		id.data[d  ]=0xFF&(cv>>16)
 		id.data[d+1]=0xFF&(cv>> 8)
 		id.data[d+2]=0xFF&(cv    )
+		id.data[d+3]=knockout&&c==0?0:0xFF
 	}
 	const r=q('#render');r.getContext('2d').putImageData(id,0,0)
 	const c=q('#display'), g=c.getContext('2d'), sx=c.width/fb.size.x
+	if(knockout)g.clearRect(0,0,c.width,c.height)
 	if(sx==(0|sx)||sx<1){g.imageSmoothingEnabled=sx<1,g.drawImage(r,0,0,c.width,c.height)}
 	else{
 		// sharp-bilinear: nearest-neighbor up to the next whole scale, then one smooth downscale.
 		const k=ceil(sx), u=sync.up||(sync.up=document.createElement('canvas')), uw=fb.size.x*k, uh=fb.size.y*k
 		if(u.width!=uw||u.height!=uh)u.width=uw,u.height=uh
-		const ug=u.getContext('2d');ug.imageSmoothingEnabled=false,ug.drawImage(r,0,0,uw,uh)
+		const ug=u.getContext('2d');if(knockout)ug.clearRect(0,0,uw,uh);ug.imageSmoothingEnabled=false,ug.drawImage(r,0,0,uw,uh)
 		g.imageSmoothingEnabled=true,g.imageSmoothingQuality='high',g.drawImage(u,0,0,c.width,c.height)
 	}
 }
