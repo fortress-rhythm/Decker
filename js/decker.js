@@ -16,17 +16,25 @@ new_deck=_=>{
 	if(w>=8&&h>=8&&(w!=DEFAULT_SIZE.x||h!=DEFAULT_SIZE.y))iwrite(d,lms('size'),lmpair(rect(w,h)))
 	return d
 }
-let tracing=0, trace_img=null, toolbars_possible=0
+let tracing=0, trace_img=null, trace_box=null, trace_grab=null, trace_adjust=0, toolbars_possible=0
+let tr={x:0,y:0,s:1} // tracing image placement: offset and scale in deck pixels
 trace_el=_=>{
 	if(trace_img)return trace_img
-	// lives outside <body>, so saving a deck as .html never captures it.
+	// these live outside <body>, so saving a deck as .html never captures them.
+	trace_box=document.createElement('div')
+	trace_box.style.cssText='position:fixed;display:none;overflow:hidden;pointer-events:none;z-index:-1;'
 	trace_img=document.createElement('img'),trace_img.alt=''
-	trace_img.style.cssText='position:fixed;display:none;pointer-events:none;object-fit:fill;z-index:-1;image-rendering:pixelated;'
-	document.documentElement.appendChild(trace_img);return trace_img
+	trace_img.style.cssText='position:absolute;left:0;top:0;max-width:none;transform-origin:0 0;'
+	trace_img.onload=_=>{trace_fit(),trace_sync()}
+	trace_box.appendChild(trace_img),document.documentElement.appendChild(trace_box);return trace_img
+}
+trace_fit=_=>{
+	const w=trace_img.naturalWidth||1, h=trace_img.naturalHeight||1, d=ifield(ifield(deck,'card'),'size'), cs=getpair(d)
+	tr.s=min(cs.x/w,cs.y/h),tr.x=(cs.x-w*tr.s)/2,tr.y=(cs.y-h*tr.s)/2
 }
 set_tracing=x=>{
 	if(x&&!(trace_img&&trace_img.src)){pick_trace_image();return}
-	tracing=x?1:0,trace_sync()
+	tracing=x?1:0;if(!tracing)set_trace_adjust(0);trace_sync()
 }
 pick_trace_image=_=>open_file('image/*',file=>{
 	const i=trace_el();if(i.src)URL.revokeObjectURL(i.src)
@@ -35,9 +43,57 @@ pick_trace_image=_=>open_file('image/*',file=>{
 trace_sync=_=>{
 	const on=tracing&&uimode=='draw', c=q('#display')
 	c.style.opacity=on?String(clamp(5,disp.trace_alpha,100)/100):''
-	if(!trace_img)return
-	trace_img.style.display=on?'block':'none'
-	if(on){const r=c.getBoundingClientRect();Object.assign(trace_img.style,{left:r.x+'px',top:r.y+'px',width:r.width+'px',height:r.height+'px'})}
+	if(!trace_box)return
+	trace_box.style.display=on?'block':'none'
+	if(!on)return
+	const r=c.getBoundingClientRect(), w=trace_img.naturalWidth, h=trace_img.naturalHeight
+	Object.assign(trace_box.style,{left:r.x+'px',top:r.y+'px',width:r.width+'px',height:r.height+'px'})
+	// whole-pixel scales stay crisp; others smooth.
+	trace_img.style.imageRendering=Math.abs(tr.s-Math.round(tr.s))<0.01?'pixelated':'auto'
+	Object.assign(trace_img.style,{left:(tr.x*zoom)+'px',top:(tr.y*zoom)+'px',width:(w*tr.s*zoom)+'px',height:(h*tr.s*zoom)+'px'})
+}
+// Adjust mode: a full-window layer takes the pointer away from Decker. Drag moves, pinch or wheel resizes.
+set_trace_adjust=x=>{
+	trace_adjust=x?1:0
+	if(trace_adjust&&!trace_grab){
+		const g=trace_grab=document.createElement('div'), pts=new Map()
+		g.style.cssText='position:fixed;inset:0;z-index:10;touch-action:none;cursor:move;display:none;'
+		g.innerHTML='<div style="position:absolute;left:50%;bottom:12px;transform:translateX(-50%);display:flex;gap:8px;align-items:center;background:#fff;color:#000;border:2px solid #000;padding:6px 8px;font:14px sans-serif;box-shadow:3px 3px 0 #000">'+
+			'<span>Drag to move &middot; pinch or wheel to resize</span>'+
+			'<button data-a=fit style="font:14px sans-serif;min-height:36px;padding:0 10px">Fit</button>'+
+			'<button data-a=one style="font:14px sans-serif;min-height:36px;padding:0 10px">1:1</button>'+
+			'<button data-a=done style="font:14px sans-serif;min-height:36px;padding:0 10px;font-weight:bold">Done</button></div>'
+		const bar=g.firstChild
+		bar.addEventListener('pointerdown',e=>e.stopPropagation())
+		bar.onclick=e=>{
+			const a=e.target.dataset&&e.target.dataset.a
+			if(a=='fit')trace_fit()
+			if(a=='one'){const c=deck_center();tr.x+=(c.x-tr.x)*(1-1/tr.s),tr.y+=(c.y-tr.y)*(1-1/tr.s),tr.s=1}
+			if(a=='done')set_trace_adjust(0)
+			trace_sync()
+		}
+		const to_deck=(px,py)=>{const r=q('#display').getBoundingClientRect();return rect((px-r.x)/zoom,(py-r.y)/zoom)}
+		const deck_center=_=>{const r=q('#display').getBoundingClientRect();return to_deck(r.x+r.width/2,r.y+r.height/2)}
+		const scale_at=(p,f)=>{const ns=clamp(0.02,tr.s*f,64);f=ns/tr.s;tr.x=p.x-(p.x-tr.x)*f,tr.y=p.y-(p.y-tr.y)*f,tr.s=ns}
+		const mid=_=>{const v=[...pts.values()];return rect((v[0].x+v[1].x)/2,(v[0].y+v[1].y)/2)}
+		const dist=_=>{const v=[...pts.values()];return Math.hypot(v[0].x-v[1].x,v[0].y-v[1].y)}
+		g.addEventListener('pointerdown',e=>{g.setPointerCapture(e.pointerId),pts.set(e.pointerId,{x:e.clientX,y:e.clientY}),e.preventDefault()})
+		g.addEventListener('pointermove',e=>{
+			if(!pts.has(e.pointerId))return
+			if(pts.size==1){const o=pts.get(e.pointerId);tr.x+=(e.clientX-o.x)/zoom,tr.y+=(e.clientY-o.y)/zoom,pts.set(e.pointerId,{x:e.clientX,y:e.clientY})}
+			else if(pts.size==2){
+				const m0=mid(), d0=dist();pts.set(e.pointerId,{x:e.clientX,y:e.clientY});const m1=mid(), d1=dist()
+				tr.x+=(m1.x-m0.x)/zoom,tr.y+=(m1.y-m0.y)/zoom;if(d0>0)scale_at(to_deck(m1.x,m1.y),d1/d0)
+			}
+			trace_sync()
+		})
+		const lift=e=>pts.delete(e.pointerId)
+		g.addEventListener('pointerup',lift),g.addEventListener('pointercancel',lift)
+		g.addEventListener('wheel',e=>{e.preventDefault(),scale_at(to_deck(e.clientX,e.clientY),e.deltaY<0?1.1:1/1.1),trace_sync()},{passive:false})
+		g.addEventListener('keydown',e=>{if(e.key=='Escape'||e.key=='Enter')set_trace_adjust(0)})
+		g.tabIndex=-1,document.documentElement.appendChild(g)
+	}
+	if(trace_grab){trace_grab.style.display=trace_adjust?'block':'none';if(trace_adjust)trace_grab.focus()}
 }
 let FONT_BODY=null,FONT_MENU=null,FONT_MONO=null
 
@@ -510,7 +566,7 @@ setmode=mode=>{
 	msg.next_view   =(uimode!=mode)&&mode=='interact'
 	msg.pending_loop=(uimode!=mode)&&mode=='interact'
 	uimode=mode;if(mode!='interact')msg.pending_halt=1;if(mode!='draw'&&!prototype_is(con()))dr.fatbits=0;if(mode=='interact')dr.fatbits=0
-	if(mode!='draw')tracing=0;trace_sync()
+	if(mode!='draw')tracing=0,set_trace_adjust(0);trace_sync()
 }
 
 event_state=_=>({ // event state
@@ -3658,6 +3714,7 @@ all_menus=_=>{
 		if(menu_check('Transparency Mask',1,dr.trans_mask))dr.trans_mask^=1
 		if(menu_check('Tracing Mode',uimode=='draw',tracing))set_tracing(!tracing)
 		menu_item('Tracing Image...',1,0,pick_trace_image)
+		menu_item('Adjust Tracing Image',uimode=='draw'&&!!(trace_img&&trace_img.src),0,_=>{tracing=1,trace_sync(),set_trace_adjust(1)})
 		if(menu_check('Fat Bits'         ,1,dr.fatbits   )){
 			if(ms.type==null&&uimode!='draw')setmode('draw')
 			dr.fatbits^=1;if(dr.fatbits)center_fatbits(rcenter(bg_has_sel()||bg_has_lasso()?dr.sel_here:con_dim(),rect()))
