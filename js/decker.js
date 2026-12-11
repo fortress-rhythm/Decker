@@ -16,7 +16,7 @@ new_deck=_=>{
 	if(w>=8&&h>=8&&(w!=DEFAULT_SIZE.x||h!=DEFAULT_SIZE.y))iwrite(d,lms('size'),lmpair(rect(w,h)))
 	return d
 }
-let tracing=0, trace_img=null
+let tracing=0, trace_img=null, toolbars_possible=0
 trace_el=_=>{
 	if(trace_img)return trace_img
 	// lives outside <body>, so saving a deck as .html never captures it.
@@ -3414,7 +3414,7 @@ all_menus=_=>{
 	if(menu_item('Display...',ms.type==null))modal_enter('display')
 	if(menu_check('Touch Input',1,enable_touch)){enable_touch^=1,set_touch=1;if(!enable_touch)kc.on=0}
 	if(menu_check('Script Profiler',1,profiler))profiler^=1
-	if(menu_check('Toolbars',tzoom>0,toolbars_enable))toolbars_enable^=1,resize()
+	if(menu_check('Toolbars',tzoom>0||toolbars_possible,toolbars_enable))toolbars_enable^=1,resize()
 	if(blocked){
 		menu_bar('Script',1)
 		if(menu_item('Stop',1)){msg.pending_halt=1;if(ms.type!='query'&&ms.type!='listen'){if(ms.type!=null){modal_exit(0)}setmode('object')}}
@@ -3962,7 +3962,11 @@ loop=stamp=>{
 	if(do_panic)setmode('object');do_panic=0
 }
 resize=_=>{
-	const b=q('body'), screen=rect(b.clientWidth,b.clientHeight), fs=min(screen.x/fb.size.x,screen.y/fb.size.y)
+	const b=q('body'), screen=rect(b.clientWidth,b.clientHeight)
+	// in fit/pixel modes, toolbars get their own side columns instead of whatever space is left over.
+	toolbars_possible=screen.y>=toolsize.y&&screen.x-fb.size.x>=2*toolsize.x
+	const tzr=toolbars_enable&&toolbars_possible&&(disp.mode=='fit'||disp.mode=='pixel')?max(1,min(0|(screen.y/toolsize.y),0|((screen.x-fb.size.x)/(2*toolsize.x)))):0
+	const fs=min((screen.x-2*toolsize.x*tzr)/fb.size.x,screen.y/fb.size.y)
 	const dpr=window.devicePixelRatio||1, fsd=fs*dpr
 	if     (disp.mode=='classic'){zoom=max(1,is_fullscreen()?fs:(0|fs)),dzoom=zoom*dpr}
 	else if(disp.mode=='pixel'  ){dzoom=max(1,0|fsd)}
