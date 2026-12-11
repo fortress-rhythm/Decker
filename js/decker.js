@@ -1,6 +1,44 @@
 // Decker
 
-let zoom=1, deck=null, fb=null, context=null, dirty=0
+let zoom=1, dzoom=1, deck=null, fb=null, context=null, dirty=0
+
+// display preferences (web-decker): persisted per-browser, never saved into decks.
+// mode: 'fit'    fill the screen, keep aspect, sharp-bilinear scaling
+//       'pixel'  largest whole number of *device* pixels per deck pixel
+//       'custom' exactly disp.scale device pixels per deck pixel
+//       'classic' original web-decker behavior
+const DISP_KEY='decker.display', DISP_DEFAULT={mode:'fit',scale:2,nw:512,nh:342,autofs:0,orient:'any',trace_alpha:70}
+let disp=Object.assign({},DISP_DEFAULT)
+try{Object.assign(disp,JSON.parse(localStorage.getItem(DISP_KEY)||'{}'))}catch(e){}
+disp_save=_=>{try{localStorage.setItem(DISP_KEY,JSON.stringify(disp))}catch(e){}}
+new_deck=_=>{
+	const d=deck_read(''), w=0|disp.nw, h=0|disp.nh
+	if(w>=8&&h>=8&&(w!=DEFAULT_SIZE.x||h!=DEFAULT_SIZE.y))iwrite(d,lms('size'),lmpair(rect(w,h)))
+	return d
+}
+let tracing=0, trace_img=null
+trace_el=_=>{
+	if(trace_img)return trace_img
+	// lives outside <body>, so saving a deck as .html never captures it.
+	trace_img=document.createElement('img'),trace_img.alt=''
+	trace_img.style.cssText='position:fixed;display:none;pointer-events:none;object-fit:fill;z-index:-1;image-rendering:pixelated;'
+	document.documentElement.appendChild(trace_img);return trace_img
+}
+set_tracing=x=>{
+	if(x&&!(trace_img&&trace_img.src)){pick_trace_image();return}
+	tracing=x?1:0,trace_sync()
+}
+pick_trace_image=_=>open_file('image/*',file=>{
+	const i=trace_el();if(i.src)URL.revokeObjectURL(i.src)
+	i.src=URL.createObjectURL(file),tracing=1,trace_sync()
+})
+trace_sync=_=>{
+	const on=tracing&&uimode=='draw', c=q('#display')
+	c.style.opacity=on?String(clamp(5,disp.trace_alpha,100)/100):''
+	if(!trace_img)return
+	trace_img.style.display=on?'block':'none'
+	if(on){const r=c.getBoundingClientRect();Object.assign(trace_img.style,{left:r.x+'px',top:r.y+'px',width:r.width+'px',height:r.height+'px'})}
+}
 let FONT_BODY=null,FONT_MENU=null,FONT_MONO=null
 
 const DOUBLE_CLICK_DELAY=20
@@ -456,8 +494,9 @@ toggle_fullscreen=_=>{
 		if(document.webkitExitFullscreen)document.webkitExitFullscreen()
 	}else{
 		const e=q('body'), o={navigationUI:'hide'}
-		if(e.requestFullscreen)e.requestFullscreen(o)
-		if(e.webkitRequestFullscreen)e.webkitRequestFullscreen(o)
+		const lock=_=>{try{if(disp.orient!='any'&&screen.orientation&&screen.orientation.lock)screen.orientation.lock(disp.orient).catch(_=>{})}catch(e){}}
+		if(e.requestFullscreen){const p=e.requestFullscreen(o);if(p&&p.then)p.then(lock,_=>{})}
+		else if(e.webkitRequestFullscreen)e.webkitRequestFullscreen(o)
 	}setTimeout(resize,500)
 }
 set_fullscreen=x=>{
@@ -471,6 +510,7 @@ setmode=mode=>{
 	msg.next_view   =(uimode!=mode)&&mode=='interact'
 	msg.pending_loop=(uimode!=mode)&&mode=='interact'
 	uimode=mode;if(mode!='interact')msg.pending_halt=1;if(mode!='draw'&&!prototype_is(con()))dr.fatbits=0;if(mode=='interact')dr.fatbits=0
+	if(mode!='draw')tracing=0;trace_sync()
 }
 
 event_state=_=>({ // event state
@@ -1450,7 +1490,8 @@ modal_enter=type=>{
 		ms.text=fieldstr(ol)
 	}
 	if(type=='grid'        )ms.name=fieldstr(lmn(dr.grid_size.x     )),ms.text=fieldstr(lmn(dr.grid_size.y       ))
-	if(type=='deck_props'  )ms.name=fieldstr(ifield(deck     ,'name')),ms.text=fieldstr(ifield(deck     ,'author'))
+	if(type=='deck_props'  )ms.name=fieldstr(ifield(deck     ,'name')),ms.text=fieldstr(ifield(deck     ,'author')),ms.form0=fieldstr(lmn(deck.size.x)),ms.form1=fieldstr(lmn(deck.size.y))
+	if(type=='display'     )ms.form0=fieldstr(lmn(disp.scale)),ms.form1=fieldstr(lmn(disp.nw)),ms.form2=fieldstr(lmn(disp.nh)),ms.text=fieldstr(lmn(disp.trace_alpha))
 	if(type=='button_props')ms.name=fieldstr(ifield(ob.sel[0],'name')),ms.text=fieldstr(ifield(ob.sel[0],'text'  )),ms.form0=fieldstr(ifield(ob.sel[0],'shortcut'))
 	if(type=='field_props' )ms.name=fieldstr(ifield(ob.sel[0],'name')),ms.text=fieldstr(ifield(ob.sel[0],'value' ))
 	if(type=='grid_props'  )ms.name=fieldstr(ifield(ob.sel[0],'name')),ms.text=fieldstr(ifield(ob.sel[0],'format'))
@@ -1535,6 +1576,11 @@ modal_enter=type=>{
 modal_exit=value=>{
 	wid=ms.old_wid
 	if(ms.type=='gridcell'&&value)grid_edit_cell(ms.cell,ms.pending_grid_cell_rich?rtext_cast(ms.text.table):rtext_string(ms.text.table))
+	if(ms.type=='display')disp_save()
+	if(ms.type=='deck_props'&&value){
+		const w=0|ln(rtext_string(ms.form0.table)), h=0|ln(rtext_string(ms.form1.table))
+		if(w>=8&&h>=8&&(w!=deck.size.x||h!=deck.size.y))iwrite(deck,lms('size'),lmpair(rect(w,h))),mark_dirty()
+	}
 	if(ms.type=='card_props'){iwrite(ifield(deck,'card'),lms('name'),rtext_string(ms.name.table)),mark_dirty()}
 	if(ms.type=='grid_props'){
 		const t=table_decode(rtext_string(ms.form0.table),rtext_string(ms.text.table))
@@ -1573,7 +1619,7 @@ modal_exit=value=>{
 		return
 	}
 	if(ms.type=='widpattern'&&value!=-1)ob_edit_prop('pattern',lmn(value))
-	if(ms.subtype=='confirm_new'   &&value)load_deck(deck_read(''))
+	if(ms.subtype=='confirm_new'   &&value)load_deck(new_deck())
 	if(ms.subtype=='confirm_script'&&value)finish_script()
 	if(ms.subtype=='multiscript'   &&value)setscript(ob.sel)
 	if(ms.subtype=='alert_lil'  )arg(),ret(lmn(value))
@@ -2114,13 +2160,52 @@ modals=_=>{
 		const c=rect(b.x,b.y+b.h-20)
 		if(ui_button(rect(b.x+b.w-60,c.y,60,20),'OK',1)||ev.exit)modal_exit(1)
 	}
+	else if(ms.type=='display'){
+		const b=draw_modalbox(rect(230,252)), lh=16, num=f=>ln(rtext_string(f.table))
+		let y=b.y;draw_textc(rect(b.x,y-5,b.w,20),'Display',FONT_MENU,1),y+=18
+		const was=disp.mode+'/'+disp.scale
+		if(ui_radio(rect(b.x,y,b.w,lh),'Fit to screen',1,disp.mode=='fit'))disp.mode='fit';y+=lh
+		if(ui_radio(rect(b.x,y,b.w,lh),'Pixel-perfect (whole pixels)',1,disp.mode=='pixel'))disp.mode='pixel';y+=lh
+		if(ui_radio(rect(b.x,y,b.w,lh),'Classic web-decker',1,disp.mode=='classic'))disp.mode='classic';y+=lh
+		if(ui_radio(rect(b.x,y,62,lh),'Custom:',1,disp.mode=='custom'))disp.mode='custom'
+		ui_field(rect(b.x+64,y,44,18),ms.form0)
+		if(ui_button(rect(b.x+112,y,24,18),'-',1))disp.mode='custom',disp.scale=max(0.25,(Math.round(dzoom*4)-1)/4),ms.form0=fieldstr(lmn(disp.scale))
+		if(ui_button(rect(b.x+140,y,24,18),'+',1))disp.mode='custom',disp.scale=min(32,(Math.round(dzoom*4)+1)/4),ms.form0=fieldstr(lmn(disp.scale))
+		const cs=num(ms.form0);if(cs>=0.25&&cs<=32&&cs!=disp.scale)disp.scale=cs,disp.mode='custom';y+=20
+		draw_text(rect(b.x,y,b.w,lh),`now ${Math.round(dzoom*100)/100}x = ${0|(fb.size.x*dzoom)}x${0|(fb.size.y*dzoom)} screen px`,FONT_BODY,1),y+=lh+2
+		if(ui_checkbox(rect(b.x,y,b.w,lh),'Go fullscreen on first tap',1,disp.autofs))disp.autofs^=1;y+=lh
+		draw_text(rect(b.x,y+2,70,lh),'Fullscreen:',FONT_BODY,1)
+		if(ui_radio(rect(b.x+66,y,44,lh),'any' ,1,disp.orient=='any'      ))disp.orient='any'
+		if(ui_radio(rect(b.x+108,y,60,lh),'wide',1,disp.orient=='landscape'))disp.orient='landscape'
+		if(ui_radio(rect(b.x+162,y,64,lh),'tall',1,disp.orient=='portrait' ))disp.orient='portrait';y+=lh+4
+		if(was!=disp.mode+'/'+disp.scale)resize()
+		draw_hline(b.x,b.x+b.w,y,13),y+=4
+		draw_text(rect(b.x,y+2,b.w,lh),'New deck size',FONT_MENU,1)
+		ui_field(rect(b.x+96,y,44,18),ms.form1),draw_textc(rect(b.x+140,y+2,14,16),'x',FONT_BODY,1),ui_field(rect(b.x+154,y,44,18),ms.form2)
+		disp.nw=clamp(8,0|num(ms.form1),4096),disp.nh=clamp(8,0|num(ms.form2),4096);y+=21
+		if(ui_button(rect(b.x,y,72,18),'512x342',1))ms.form1=fieldstr(lmn(512)),ms.form2=fieldstr(lmn(342))
+		if(ui_button(rect(b.x+76,y,72,18),'Fit screen',1)){
+			const sc=max(1,Math.round(dzoom)), bw=q('body').clientWidth*(window.devicePixelRatio||1), bh=q('body').clientHeight*(window.devicePixelRatio||1)
+			ms.form1=fieldstr(lmn(0|(bw/sc))),ms.form2=fieldstr(lmn(0|(bh/sc)))
+		}
+		if(ui_button(rect(b.x+152,y,78,18),'Use current',1))ms.form1=fieldstr(lmn(deck.size.x)),ms.form2=fieldstr(lmn(deck.size.y));y+=22
+		draw_hline(b.x,b.x+b.w,y,13),y+=4
+		draw_text(rect(b.x,y+2,b.w,lh),'Tracing opacity %',FONT_MENU,1),ui_field(rect(b.x+120,y,44,18),ms.text)
+		const ta=num(ms.text);if(ta>=5&&ta<=100&&ta!=disp.trace_alpha)disp.trace_alpha=ta,trace_sync()
+		const c=rect(b.x,b.y+b.h-20)
+		if(ui_button(rect(c.x,c.y,90,20),'Apply to deck',!deck.locked)){iwrite(deck,lms('size'),lmpair(rect(disp.nw,disp.nh))),mark_dirty()}
+		if(ui_button(rect(b.x+b.w-60,c.y,60,20),'OK',1)||ev.exit)modal_exit(1)
+	}
 	else if(ms.type=='deck_props'){
-		const b=draw_modalbox(rect(220,100))
+		const b=draw_modalbox(rect(220,120))
 		draw_textc(rect(b.x,b.y-5,b.w,20),'Deck Properties',FONT_MENU,1)
 		draw_text(rect(b.x,b.y+22,42,20),'Name',FONT_MENU,1)
 		draw_text(rect(b.x,b.y+42,42,20),'Author',FONT_MENU,1)
 		ui_field(rect(b.x+42,b.y+20,b.w-42,18),ms.name)
 		ui_field(rect(b.x+42,b.y+40,b.w-42,18),ms.text)
+		draw_text(rect(b.x,b.y+62,42,20),'Size',FONT_MENU,1)
+		ui_field(rect(b.x+42,b.y+60,50,18),ms.form0),draw_textc(rect(b.x+92,b.y+62,16,16),'x',FONT_BODY,1)
+		ui_field(rect(b.x+108,b.y+60,50,18),ms.form1),draw_text(rect(b.x+164,b.y+62,60,16),'(on OK)',FONT_BODY,13)
 		iwrite(deck,lms('name'  ),rtext_string(ms.name.table))
 		iwrite(deck,lms('author'),rtext_string(ms.text.table)),mark_dirty()
 		const c=rect(b.x,b.y+b.h-20)
@@ -3326,6 +3411,7 @@ all_menus=_=>{
 	if(menu_check('Listener',canlisten,ms.type=='listen','l')){if(ms.type!='listen'){modal_enter('listen')}else{modal_exit(0)}}
 	menu_separator()
 	menu_check('Fullscreen',1,is_fullscreen(),null,toggle_fullscreen)
+	if(menu_item('Display...',ms.type==null))modal_enter('display')
 	if(menu_check('Touch Input',1,enable_touch)){enable_touch^=1,set_touch=1;if(!enable_touch)kc.on=0}
 	if(menu_check('Script Profiler',1,profiler))profiler^=1
 	if(menu_check('Toolbars',tzoom>0,toolbars_enable))toolbars_enable^=1,resize()
@@ -3357,7 +3443,7 @@ all_menus=_=>{
 				modal_enter('confirm_new')
 				ms.message=lms('The current deck has unsaved changes.\nAre you sure you want to discard it?')
 				ms.verb=lms('Discard')
-			}else{load_deck(deck_read(''))}
+			}else{load_deck(new_deck())}
 		}
 		if(menu_item('New Card',1)){const c=deck_add(deck,lms('card')), n=ln(ifield(ifield(deck,'card'),'index'));iwrite(c,lms('index'),lmn(n+1)),n_go([c],deck)}
 		menu_separator()
@@ -3570,6 +3656,8 @@ all_menus=_=>{
 		if(menu_item('Grid and Scale...',1))modal_enter('grid')
 		menu_separator()
 		if(menu_check('Transparency Mask',1,dr.trans_mask))dr.trans_mask^=1
+		if(menu_check('Tracing Mode',uimode=='draw',tracing))set_tracing(!tracing)
+		menu_item('Tracing Image...',1,0,pick_trace_image)
 		if(menu_check('Fat Bits'         ,1,dr.fatbits   )){
 			if(ms.type==null&&uimode!='draw')setmode('draw')
 			dr.fatbits^=1;if(dr.fatbits)center_fatbits(rcenter(bg_has_sel()||bg_has_lasso()?dr.sel_here:con_dim(),rect()))
@@ -3837,7 +3925,15 @@ sync=_=>{
 		id.data[d+2]=0xFF&(cv    )
 	}
 	const r=q('#render');r.getContext('2d').putImageData(id,0,0)
-	const g=q('#display').getContext('2d');g.imageSmoothingEnabled=zoom!=(0|zoom),g.save(),g.scale(zoom,zoom),g.drawImage(r,0,0),g.restore()
+	const c=q('#display'), g=c.getContext('2d'), sx=c.width/fb.size.x
+	if(sx==(0|sx)||sx<1){g.imageSmoothingEnabled=sx<1,g.drawImage(r,0,0,c.width,c.height)}
+	else{
+		// sharp-bilinear: nearest-neighbor up to the next whole scale, then one smooth downscale.
+		const k=ceil(sx), u=sync.up||(sync.up=document.createElement('canvas')), uw=fb.size.x*k, uh=fb.size.y*k
+		if(u.width!=uw||u.height!=uh)u.width=uw,u.height=uh
+		const ug=u.getContext('2d');ug.imageSmoothingEnabled=false,ug.drawImage(r,0,0,uw,uh)
+		g.imageSmoothingEnabled=true,g.imageSmoothingQuality='high',g.drawImage(u,0,0,c.width,c.height)
+	}
 }
 
 let pointer_updated=0
@@ -3867,17 +3963,32 @@ loop=stamp=>{
 }
 resize=_=>{
 	const b=q('body'), screen=rect(b.clientWidth,b.clientHeight), fs=min(screen.x/fb.size.x,screen.y/fb.size.y)
-	zoom=max(1,is_fullscreen()?fs:(0|fs))
+	const dpr=window.devicePixelRatio||1, fsd=fs*dpr
+	if     (disp.mode=='classic'){zoom=max(1,is_fullscreen()?fs:(0|fs)),dzoom=zoom*dpr}
+	else if(disp.mode=='pixel'  ){dzoom=max(1,0|fsd)}
+	else if(disp.mode=='custom' ){dzoom=clamp(0.25,disp.scale,32)}
+	else                         {dzoom=fsd>=1?fsd:max(0.25,fsd)}
+	if(disp.mode!='classic')zoom=dzoom/dpr
 	tzoom=0|min((screen.x-(zoom*fb.size.x))/(2*toolsize.x),screen.y/toolsize.y)
 	const tz=tzoom*toolbars_enable
-	const c =q('#display');c .width=fb.size .x*zoom,c.height =fb.size .y*zoom
+	const c =q('#display');c .width=Math.round(fb.size.x*dzoom),c.height=Math.round(fb.size.y*dzoom)
+	c.style.width=(fb.size.x*zoom)+'px',c.style.height=(fb.size.y*zoom)+'px'
 	const tl=q('#ltools' );tl.width=toolsize.x*tz  ,tl.height=toolsize.y*tz
 	const tr=q('#rtools' );tr.width=toolsize.x*tz  ,tr.height=toolsize.y*tz
 	const r =q('#render' );r .width=fb.size .x     ,r .height=fb.size .y
 	const rl=q('#lrender');rl.width=toolsize.x     ,rl.height=toolsize.y
 	const rr=q('#rrender');rr.width=toolsize.x     ,rr.height=toolsize.y
+	trace_sync()
 }
 window.onresize=_=>{resize(),sync()}
+if(window.visualViewport)window.visualViewport.addEventListener('resize',_=>{resize(),sync()})
+{
+	// keep mobile browsers from imposing a 980px layout viewport, pinch-zoom, or pull-to-refresh.
+	let m=document.querySelector('meta[name=viewport]');if(!m){m=document.createElement('meta'),m.name='viewport',document.head.appendChild(m)}
+	m.content='width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover'
+	let fs_tried=0;const auto_fs=_=>{if(disp.autofs&&!fs_tried&&!is_fullscreen())fs_tried=1,toggle_fullscreen()}
+	document.addEventListener('pointerup',auto_fs),document.addEventListener('touchend',auto_fs)
+}
 q('body').addEventListener('mousedown'  ,e=>mouse(e,down))
 q('body').addEventListener('mouseup'    ,e=>mouse(e,up  ))
 q('body').addEventListener('mousemove'  ,e=>mouse(e,move))
@@ -3910,7 +4021,7 @@ q('body').onkeydown=e=>{
 	if(e.key==' '&&!wid.infield)ev.action=1
 	if(e.key=='Tab')ev.tab=1
 	if(e.key=='L'&&ms.type==null&&!wid.ingrid&&!wid.infield)ev.shortcuts['l']=1
-	if(e.key=='f'&&ms.type==null&&!wid.ingrid&&!wid.infield)toggle_fullscreen
+	if(e.key=='f'&&ms.type==null&&!wid.ingrid&&!wid.infield)toggle_fullscreen()
 	if(e.key=='j'&&ms.type==null&&dr.limbo_dither&&dr.dither_threshold>-2.0)dr.dither_threshold-=.1
 	if(e.key=='k'&&ms.type==null&&dr.limbo_dither&&dr.dither_threshold< 2.0)dr.dither_threshold+=.1
 	if((e.metaKey||e.ctrlKey)&&({c:1,x:1,v:1})[e.key]){}
@@ -3922,6 +4033,7 @@ q('body').onkeyup=e=>{
 	if(e.key=='Enter'&&e.shiftKey)ev.eval=1
 	if(e.key=='Shift'||e.shiftKey)ev.shift=0
 	if(e.key=='m'&&uimode=='draw'&&in_layer())ev.hidemenu^=1
+	if(e.key=='y'&&uimode=='draw'&&in_layer()&&ms.type==null)set_tracing(!tracing)
 	if(e.key=='t'&&uimode=='draw'&&in_layer())dr.trans^=1
 	if(e.key=='u'&&uimode=='draw'&&in_layer())dr.under^=1
 	if(e.key=='r'&&uimode=='draw'&&in_layer())dr.trans_mask^=1
